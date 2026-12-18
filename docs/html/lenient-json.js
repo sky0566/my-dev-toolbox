@@ -7,6 +7,9 @@
  *   error:   { message, pos, line, column } when the text starts like JSON but cannot be read
  *
  * Strict JSON.parse is always tried first, so valid input is never reinterpreted.
+ *
+ * Integers outside the safe range are kept exact as BigInt where the engine allows it;
+ * LenientJSON.stringify writes them back digit for digit.
  */
 (function (root, factory) {
     if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -35,6 +38,36 @@
     };
     var SIMPLE_ESCAPES = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
     var has = Object.prototype.hasOwnProperty;
+    var INTEGER = /^-?\d+$/;
+    var LONG_DIGITS = /\d{16}/;
+    var LOSSLESS = typeof BigInt === 'function' && typeof JSON.rawJSON === 'function' && (function () {
+        try {
+            return JSON.parse('1', function (key, value, context) { return context && context.source; }) === '1';
+        } catch (e) {
+            return false;
+        }
+    })();
+    var sawBigInt = false;
+
+    function reviveBigInt(key, value, context) {
+        if (typeof value === 'number' && !Number.isSafeInteger(value) && INTEGER.test(context.source)) {
+            sawBigInt = true;
+            return BigInt(context.source);
+        }
+        return value;
+    }
+
+    function parseStrict(text) {
+        return LOSSLESS && LONG_DIGITS.test(text) ? JSON.parse(text, reviveBigInt) : JSON.parse(text);
+    }
+
+    function writeBigInt(key, value) {
+        return typeof value === 'bigint' ? JSON.rawJSON(String(value)) : value;
+    }
+
+    function stringify(value, indent) {
+        return JSON.stringify(value, sawBigInt ? writeBigInt : null, indent);
+    }
 
     function ParseError(message, pos) {
         this.message = message;
@@ -125,7 +158,14 @@
             this.note('NaN/Infinity replaced with null');
             return null;
         }
-        if (STRICT_NUMBER.test(raw)) return Number(raw);
+        if (STRICT_NUMBER.test(raw)) {
+            var number = Number(raw);
+            if (LOSSLESS && !Number.isSafeInteger(number) && INTEGER.test(raw)) {
+                sawBigInt = true;
+                return BigInt(raw);
+            }
+            return number;
+        }
         this.note('non-standard number');
         if (/0x/i.test(raw)) {
             var magnitude = parseInt(raw.replace(/^[+-]/, ''), 16);
@@ -359,7 +399,7 @@
             var line = ranges[i];
             var slice = text.slice(ranges[i + 1], ranges[i + 2]);
             try {
-                records.push({ line: line, value: JSON.parse(slice) });
+                records.push({ line: line, value: parseStrict(slice) });
                 continue;
             } catch (strictError) {}
 
@@ -461,7 +501,7 @@
         var value;
         var strict = true;
         try {
-            value = JSON.parse(text);
+            value = parseStrict(text);
         } catch (e) {
             strict = false;
         }
@@ -504,5 +544,5 @@
         return analyse(String(text).replace(/^\uFEFF/, ''), 0);
     }
 
-    return { parse: parse };
+    return { parse: parse, parseStrict: parseStrict, stringify: stringify };
 });

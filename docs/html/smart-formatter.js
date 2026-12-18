@@ -13,6 +13,19 @@
     var AUTO_OPEN_SCAN = 50000;
     var EXPAND_ALL_NODES = 20000;
     var DEFAULT_SPLIT = 38;
+    var VIEW_MIN_CHARS = 120;
+    var CLAMP_LINES = 30;
+    var CLAMP_CHARS = 3000;
+    var DIFF_HIGHLIGHT_CHARS = 300000;
+    var AUTO_HIGHLIGHT_CHARS = 20000;
+    var CHAT_CHUNK = 40;
+    var CHAT_SCAN = 50;
+    var MATCH_LIMIT = 2000;
+    var CODE_LANGUAGES = ['bash', 'cpp', 'css', 'diff', 'go', 'java', 'javascript', 'json', 'python', 'rust', 'sql', 'typescript', 'xml', 'yaml'];
+    var VIEW_MODES = [['text', 'Text'], ['markdown', 'Markdown'], ['code', 'Code']];
+    var TEXT_PART_TYPES = { text: true, input_text: true, output_text: true };
+    var KNOWN_ROLES = { system: true, developer: true, user: true, assistant: true, tool: true, 'function': true };
+    var CAN_HIGHLIGHT = typeof Highlight === 'function' && !!(window.CSS && CSS.highlights);
     var INDENT_WIDTH = { '2': '2ch', '4': '4ch', tab: '6ch' };
 
     function $(id) { return document.getElementById(id); }
@@ -57,6 +70,8 @@
     function plural(n, word) { return formatCount(n) + ' ' + word + (n === 1 ? '' : 's'); }
 
     function isBox(value) { return value !== null && typeof value === 'object'; }
+
+    var has = Object.prototype.hasOwnProperty;
 
     var toastTimer = 0;
     function toast(message) {
@@ -150,7 +165,217 @@
         if (!first || (first[0] !== '{' && first[0] !== '[')) return false;
         var last = text.charAt(text.trimEnd().length - 1);
         if (last !== '}' && last !== ']') return false;
-        try { return isBox(JSON.parse(text)); } catch (e) { return false; }
+        try { return isBox(LenientJSON.parseStrict(text)); } catch (e) { return false; }
+    }
+
+    function countLines(text) {
+        var lines = 1;
+        for (var at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) lines++;
+        return lines;
+    }
+
+    function looksLikeDiff(text) {
+        return /^(?:diff --git |@@ -\d+)/m.test(text);
+    }
+
+    function highlightCode(text) {
+        if (!window.hljs) return null;
+        try {
+            if (looksLikeDiff(text)) {
+                return text.length <= DIFF_HIGHLIGHT_CHARS ? hljs.highlight(text, { language: 'diff', ignoreIllegals: true }).value : null;
+            }
+            if (text.length > AUTO_HIGHLIGHT_CHARS) return null;
+            return hljs.highlightAuto(text, CODE_LANGUAGES.filter(function (name) { return hljs.getLanguage(name); })).value;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // A string shown as readable text, rendered Markdown or highlighted code.
+    function stringView(text, mode) {
+        var lines = countLines(text);
+        var box = el('div', 'sview');
+        var head = el('div', 'sview-head');
+        var tabs = el('span', 'sview-tabs');
+        var body = el('div', 'sview-body');
+
+        function show(next) {
+            body.textContent = '';
+            if (next === 'markdown') {
+                body.appendChild(markdownArticle(text, false).article);
+            } else {
+                var pre = el('pre', 'sview-pre');
+                var html = next === 'code' ? highlightCode(text) : null;
+                if (html === null) pre.textContent = text;
+                else pre.innerHTML = html;
+                body.appendChild(pre);
+            }
+            Array.prototype.forEach.call(tabs.children, function (tab) {
+                tab.classList.toggle('active', tab._mode === next);
+            });
+        }
+
+        VIEW_MODES.forEach(function (entry) {
+            var tab = el('button', 'sview-tab', entry[1]);
+            tab._mode = entry[0];
+            tab._run = function () { show(entry[0]); };
+            tabs.appendChild(tab);
+        });
+        var copy = el('button', 'pill', 'copy');
+        copy.title = 'Copy this text';
+        copy._run = function () { copyText(text, 'Text copied'); };
+        head.appendChild(tabs);
+        head.appendChild(copy);
+        head.appendChild(el('span', 'sview-info', plural(lines, 'line') + ' \u00b7 ' + plural(text.length, 'char')));
+        box.appendChild(head);
+        box.appendChild(body);
+
+        if (lines > CLAMP_LINES || text.length > CLAMP_CHARS) {
+            var more = el('button', 'sview-more', 'Show all');
+            more._run = function () {
+                more.textContent = box.classList.toggle('clamped') ? 'Show all' : 'Show less';
+            };
+            box.classList.add('clamped');
+            box.appendChild(more);
+        }
+        show(mode);
+        return box;
+    }
+
+    function isChat(value) {
+        var scan = Math.min(value.length, CHAT_SCAN);
+        for (var i = 0; i < scan; i++) {
+            var message = value[i];
+            if (!isBox(message) || Array.isArray(message) || typeof message.role !== 'string') return false;
+            if (!('content' in message) && !('tool_calls' in message)) return false;
+        }
+        return scan > 0;
+    }
+
+    function buildMessage(node, message, index) {
+        if (!isBox(message) || Array.isArray(message)) {
+            var plain = el('div', 'msg role-other');
+            var loose = makeNode(null, message, true);
+            loose._parent = node;
+            loose._part = index;
+            plain.appendChild(loose);
+            return plain;
+        }
+        var role = String(message.role);
+        var known = has.call(KNOWN_ROLES, role) ? role : 'other';
+        var readable = known !== 'tool' && known !== 'function';
+        var card = el('div', 'msg role-' + known);
+        var head = el('div', 'msg-head');
+        var meta = [];
+        var anchor = { _parent: node, _part: index };
+        ['name', 'tool_call_id'].forEach(function (key) {
+            if (typeof message[key] === 'string' && message[key]) meta.push(message[key]);
+        });
+        head.appendChild(el('span', 'msg-role', role));
+        head.appendChild(el('span', 'msg-meta', meta.join(' \u00b7 ')));
+        head.appendChild(el('span', 'msg-no', '#' + index));
+        card.appendChild(head);
+
+        function addText(text) {
+            if (text) card.appendChild(stringView(text, looksLikeDiff(text) ? 'code' : readable ? 'markdown' : 'text'));
+        }
+        function addNode(key, value, parent, part) {
+            var holder = el('div', 'msg-extra');
+            var child = makeNode(key, value, true);
+            child._parent = parent;
+            child._part = part;
+            holder.appendChild(child);
+            card.appendChild(holder);
+            openNode(child, 2);
+        }
+
+        var content = message.content;
+        if (typeof content === 'string') {
+            addText(content);
+        } else if (Array.isArray(content)) {
+            var contentAnchor = { _parent: anchor, _part: 'content' };
+            content.forEach(function (part, i) {
+                if (typeof part === 'string') addText(part);
+                else if (isBox(part) && typeof part.text === 'string' && has.call(TEXT_PART_TYPES, part.type)) addText(part.text);
+                else addNode(null, part, contentAnchor, i);
+            });
+        } else if (content !== null && content !== undefined) {
+            addNode('content', content, anchor, 'content');
+        }
+        Object.keys(message).forEach(function (key) {
+            if (key === 'role' || key === 'content') return;
+            if ((key === 'name' || key === 'tool_call_id') && typeof message[key] === 'string') return;
+            addNode(key, message[key], anchor, key);
+        });
+        return card;
+    }
+
+    function appendMessages(node, from) {
+        var messages = node._value;
+        var to = Math.min(from + CHAT_CHUNK, messages.length);
+        var fragment = document.createDocumentFragment();
+        for (var i = from; i < to; i++) fragment.appendChild(buildMessage(node, messages[i], i));
+        if (to < messages.length) {
+            var left = messages.length - to;
+            var more = el('button', 'more', 'Show ' + formatCount(Math.min(CHAT_CHUNK, left)) + ' more (' + formatCount(left) + ' left)');
+            more._run = function () {
+                more.remove();
+                appendMessages(node, to);
+            };
+            fragment.appendChild(more);
+        }
+        node._chat.appendChild(fragment);
+    }
+
+    function toggleChat(node, button) {
+        var on = node.classList.toggle('chat');
+        button.textContent = on ? 'tree view' : 'chat view';
+        openNode(node, 1);
+        if (on && !node._chat) {
+            node._chat = el('div', 'chat-list');
+            node.insertBefore(node._chat, node._children);
+            appendMessages(node, 0);
+        }
+    }
+
+    // jq-style path of a tree node, e.g. .messages[3].tool_calls[0]["odd key"]
+    function nodePath(node) {
+        var path = '';
+        for (var at = node; at; at = at._parent) {
+            var part = at._part;
+            if (part === undefined) continue;
+            if (typeof part === 'number') path = '[' + part + ']' + path;
+            else if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(part)) path = '.' + part + path;
+            else path = '[' + JSON.stringify(part) + ']' + path;
+        }
+        return path.charAt(0) === '.' ? path : '.' + path;
+    }
+
+    var rowTools = el('span', 'jtools');
+    (function () {
+        var path = el('button', 'pill', 'path');
+        var value = el('button', 'pill', 'copy');
+        path.title = 'Copy the path to this value';
+        value.title = 'Copy this value (strings are copied unescaped)';
+        function current() { return rowTools.parentNode && rowTools.parentNode.parentNode; }
+        path._run = function () {
+            var node = current();
+            if (node) copyText(nodePath(node), 'Path copied');
+        };
+        value._run = function () {
+            var node = current();
+            if (!node) return;
+            var data = node._data;
+            copyText(typeof data === 'string' ? data : LenientJSON.stringify(data, 2), 'Value copied');
+        };
+        rowTools.appendChild(path);
+        rowTools.appendChild(value);
+    })();
+
+    function replaceNode(node, replacement) {
+        replacement._parent = node._parent;
+        replacement._part = node._part;
+        node.replaceWith(replacement);
     }
 
     function quoteString(text) {
@@ -177,6 +402,7 @@
         var holder = el('span', 'jv');
         node._key = key;
         node._last = last;
+        node._data = value;
         row.appendChild(toggle);
         if (key !== null) {
             row.appendChild(el('span', 'jk', JSON.stringify(key)));
@@ -204,9 +430,15 @@
                 holder.appendChild(el('span', 'jb', isArray ? '[]' : '{}'));
                 if (!last) holder.appendChild(el('span', 'jp', ','));
             }
+            if (size && isArray && isChat(value)) {
+                var chat = el('button', 'pill', 'chat view');
+                chat.title = 'Read these messages as a conversation';
+                chat._run = function () { toggleChat(node, chat); };
+                holder.appendChild(chat);
+            }
             if (origin !== undefined) {
                 var back = el('button', 'pill', 'show as string');
-                back._run = function () { node.replaceWith(makeNode(key, origin, last)); };
+                back._run = function () { replaceNode(node, makeNode(key, origin, last)); };
                 holder.appendChild(back);
             }
             return node;
@@ -218,14 +450,28 @@
             if (stringLooksLikeJson(value)) {
                 var parseBtn = el('button', 'pill', 'parse JSON');
                 parseBtn._run = function () {
-                    var replacement = makeNode(key, JSON.parse(value), last, value);
-                    node.replaceWith(replacement);
+                    var replacement = makeNode(key, LenientJSON.parseStrict(value), last, value);
+                    replaceNode(node, replacement);
                     openNode(replacement, 2);
                 };
                 holder.appendChild(parseBtn);
             }
+            if (value.length > VIEW_MIN_CHARS || value.indexOf('\n') >= 0) {
+                var viewBtn = el('button', 'pill', 'view');
+                viewBtn.title = 'Read this string as text, Markdown or code';
+                viewBtn._run = function () {
+                    if (node._view) {
+                        node._view.remove();
+                        node._view = null;
+                    } else {
+                        node._view = stringView(value, looksLikeDiff(value) ? 'code' : 'text');
+                        node.appendChild(node._view);
+                    }
+                };
+                holder.appendChild(viewBtn);
+            }
         } else {
-            var className = typeof value === 'number' ? 'jnum' : typeof value === 'boolean' ? 'jbool' : 'jnull';
+            var className = typeof value === 'number' || typeof value === 'bigint' ? 'jnum' : typeof value === 'boolean' ? 'jbool' : 'jnull';
             holder.appendChild(el('span', className, String(value)));
             if (!last) holder.appendChild(el('span', 'jp', ','));
         }
@@ -240,7 +486,10 @@
         var fragment = document.createDocumentFragment();
         for (var i = from; i < to; i++) {
             var key = isArray ? null : keys[i];
-            fragment.appendChild(makeNode(key, isArray ? value[i] : value[key], i === node._size - 1));
+            var child = makeNode(key, isArray ? value[i] : value[key], i === node._size - 1);
+            child._parent = node;
+            child._part = isArray ? i : key;
+            fragment.appendChild(child);
         }
         if (budget) budget.left -= to - from;
         if (to < node._size) {
@@ -316,14 +565,14 @@
     }
 
     function recordLine(record) {
-        return 'error' in record ? record.raw : JSON.stringify(record.value);
+        return 'error' in record ? record.raw : LenientJSON.stringify(record.value);
     }
 
     function resultText() {
         var result = state.result;
         if (result.format !== 'json') return state.text;
         if (isRecordList(result)) return result.records.map(recordLine).join('\n') + '\n';
-        return JSON.stringify(result.records[0].value, null, indentArgument());
+        return LenientJSON.stringify(result.records[0].value, indentArgument());
     }
 
     function repairNotice(repairs) {
@@ -378,7 +627,7 @@
         number.title = 'Line ' + record.line;
         head.appendChild(el('span', 'jt tog'));
         head.appendChild(number);
-        var preview = 'error' in record ? record.error + '  \u2014  ' + record.raw : JSON.stringify(record.value);
+        var preview = 'error' in record ? record.error + '  \u2014  ' + record.raw : LenientJSON.stringify(record.value);
         head.appendChild(el('span', 'rec-prev', preview.length > PREVIEW_CHARS ? preview.slice(0, PREVIEW_CHARS) + '\u2026' : preview));
         row.appendChild(head);
         row._record = record;
@@ -445,6 +694,7 @@
             list.textContent = '';
             if (matches.length) append(0);
             else list.appendChild(el('div', 'rec-none', 'No record contains \u201c' + filter.value.trim() + '\u201d.'));
+            queueMatches();
         }
 
         filter.addEventListener('input', function () {
@@ -455,11 +705,48 @@
         if (matches.length === 1) openRecord(list.firstChild);
 
         state.view = {
+            list: list,
+            query: function () { return filter.value.trim().toLowerCase(); },
             rows: function () { return list.querySelectorAll('.rec'); },
             roots: function () {
                 return Array.prototype.map.call(list.querySelectorAll('.rec.open'), function (row) { return row._root; }).filter(Boolean);
             }
         };
+    }
+
+    // Marks filter hits in the visible records without touching the DOM.
+    function updateMatches() {
+        var query = state.view && state.view.query ? state.view.query() : '';
+        if (!query) {
+            CSS.highlights.delete('sf-match');
+            return;
+        }
+        var marks = new Highlight();
+        var walker = document.createTreeWalker(state.view.list, NodeFilter.SHOW_TEXT);
+        var found = 0;
+        for (var node = walker.nextNode(); node && found < MATCH_LIMIT; node = walker.nextNode()) {
+            var text = node.nodeValue;
+            var lower = text.toLowerCase();
+            if (lower.length !== text.length) continue;
+            for (var at = lower.indexOf(query); at >= 0 && found < MATCH_LIMIT; at = lower.indexOf(query, at + query.length)) {
+                var range = new Range();
+                range.setStart(node, at);
+                range.setEnd(node, at + query.length);
+                marks.add(range);
+                found++;
+            }
+        }
+        CSS.highlights.set('sf-match', marks);
+    }
+
+    var matchesQueued = false;
+    function queueMatches() {
+        if (!CAN_HIGHLIGHT || matchesQueued) return;
+        matchesQueued = true;
+        requestAnimationFrame(function () {
+            matchesQueued = false;
+            updateMatches();
+        });
     }
 
     function expandAll() {
@@ -476,6 +763,7 @@
             if (budget.left > 0) openNode(root, Infinity, budget);
         });
         if (budget.left <= 0) toast('Expanded the first ' + formatCount(EXPAND_ALL_NODES) + ' nodes');
+        queueMatches();
     }
 
     function collapseAll() {
@@ -623,10 +911,39 @@
         });
     }
 
-    function decorateMarkdown(root) {
+    var tableDialog = null;
+    var tableHome = null;
+
+    function openTableDialog(wrap) {
+        if (!tableDialog) {
+            tableDialog = el('dialog', 'table-dialog');
+            var bar = el('div', 'table-dialog-bar');
+            var close = el('button', 'btn outline', 'Close');
+            close.addEventListener('click', function () { tableDialog.close(); });
+            bar.appendChild(el('span', 'tip', 'Esc to close'));
+            bar.appendChild(close);
+            tableDialog._body = el('div', 'markdown embedded table-dialog-body');
+            tableDialog.appendChild(bar);
+            tableDialog.appendChild(tableDialog._body);
+            tableDialog.addEventListener('close', function () {
+                var moved = tableDialog._body.firstChild;
+                if (moved && tableHome && tableHome.isConnected) tableHome.replaceWith(moved);
+                tableDialog._body.textContent = '';
+                tableHome = null;
+            });
+            document.body.appendChild(tableDialog);
+        }
+        tableHome = el('div', 'table-placeholder');
+        tableHome.style.height = wrap.offsetHeight + 'px';
+        wrap.replaceWith(tableHome);
+        tableDialog._body.appendChild(wrap);
+        tableDialog.showModal();
+    }
+
+    function decorateMarkdown(root, anchors) {
         var used = {};
         var headings = [];
-        root.querySelectorAll('h1, h2, h3, h4, h5, h6').forEach(function (heading) {
+        (anchors ? root.querySelectorAll('h1, h2, h3, h4, h5, h6') : []).forEach(function (heading) {
             var base = slugify(heading.textContent) || 'section';
             var id = base;
             for (var n = 1; used[id]; n++) id = base + '-' + n;
@@ -642,9 +959,18 @@
         });
 
         root.querySelectorAll('table').forEach(function (table) {
+            var box = el('div', 'table-box');
             var wrap = el('div', 'table-wrap');
-            table.replaceWith(wrap);
+            table.replaceWith(box);
             wrap.appendChild(table);
+            box.appendChild(wrap);
+            var firstRow = table.rows[0];
+            if (firstRow) table.style.setProperty('--cols', String(firstRow.cells.length));
+            if (!window.HTMLDialogElement) return;
+            var full = el('button', 'table-full', 'Full screen');
+            full.title = 'Open this table full screen';
+            full._run = function () { openTableDialog(wrap); };
+            box.appendChild(full);
         });
 
         root.querySelectorAll('pre').forEach(function (pre) {
@@ -719,16 +1045,21 @@
         if (target) ui.output.scrollTop += target.getBoundingClientRect().top - ui.output.getBoundingClientRect().top - 10;
     }
 
-    function renderMarkdown(text) {
+    function markdownArticle(text, anchors) {
         var html = getMarkdown().render(text);
         var fragment = DOMPurify.sanitize(html, {
             FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select'],
             RETURN_DOM_FRAGMENT: true
         });
-        var article = el('article', 'markdown');
+        var article = el('article', anchors ? 'markdown' : 'markdown embedded');
         article.appendChild(fragment);
-        ui.output.appendChild(article);
-        renderOutline(decorateMarkdown(article));
+        return { article: article, headings: decorateMarkdown(article, anchors) };
+    }
+
+    function renderMarkdown(text) {
+        var rendered = markdownArticle(text, true);
+        ui.output.appendChild(rendered.article);
+        renderOutline(rendered.headings);
     }
 
     // ---------- top level rendering ----------
@@ -771,11 +1102,7 @@
 
         var info = [];
         if (state.fileName) info.push(state.fileName);
-        if (text) {
-            var lines = 1;
-            for (var at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) lines++;
-            info.push(plural(text.length, 'char'), plural(lines, 'line'));
-        }
+        if (text) info.push(plural(text.length, 'char'), plural(countLines(text), 'line'));
         ui.docInfo.textContent = info.join(' \u00b7 ');
         ui.docInfo.title = ui.docInfo.textContent;
     }
@@ -792,6 +1119,7 @@
         else renderEmpty();
         updateChrome();
         updateOutlineHighlight();
+        queueMatches();
     }
 
     function format() {
@@ -962,6 +1290,7 @@
         if (runner && runner._run) {
             event.stopPropagation();
             runner._run();
+            queueMatches();
             return;
         }
         var link = target.closest('a[href]');
@@ -977,6 +1306,7 @@
             var row = head.parentNode;
             if (row.classList.contains('open')) row.classList.remove('open');
             else openRecord(row);
+            queueMatches();
             return;
         }
         if (target.closest('.jt.tog, .jk, .jell')) {
@@ -984,8 +1314,15 @@
             if (!node || !node._size) return;
             if (node.classList.contains('open')) node.classList.remove('open');
             else openNode(node, 1);
+            queueMatches();
         }
     });
+
+    ui.output.addEventListener('mouseover', function (event) {
+        var row = event.target.closest('.jr');
+        if (row && !row.classList.contains('jend') && row !== rowTools.parentNode) row.appendChild(rowTools);
+    });
+    ui.output.addEventListener('mouseleave', function () { rowTools.remove(); });
 
     ui.outline.addEventListener('click', function (event) {
         var link = event.target.closest('a');

@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('assert');
-const { parse } = require('../docs/html/lenient-json.js');
+const { parse, stringify } = require('../docs/html/lenient-json.js');
 
 let passed = 0;
 function test(name, fn) {
@@ -151,6 +151,24 @@ test('error has position', () => {
     assert.strictEqual(r.records, null);
     assert.strictEqual(r.error.line, 2);
     assert.strictEqual(r.error.column, 8);
+});
+test('big integers survive a round trip', () => {
+    const v = one('{"id":12345678901234567890,"n":42,"f":1.5}');
+    assert.strictEqual(v.id, 12345678901234567890n);
+    assert.strictEqual(v.n, 42);
+    assert.strictEqual(v.f, 1.5);
+    assert.strictEqual(stringify(v), '{"id":12345678901234567890,"n":42,"f":1.5}');
+});
+test('big integers in jsonl and lenient input', () => {
+    const r = parse('{"id":9007199254740993}\n{"id":-9007199254740993}');
+    assert.deepStrictEqual(values(r), [{ id: 9007199254740993n }, { id: -9007199254740993n }]);
+    assert.strictEqual(one("{'id': 12345678901234567890,}").id, 12345678901234567890n);
+});
+test('digit runs inside strings are not numbers', () => {
+    const v = one('{"s":"12345678901234567890","n":9007199254740991}');
+    assert.strictEqual(v.s, '12345678901234567890');
+    assert.strictEqual(v.n, 9007199254740991);
+    assert.strictEqual(stringify(v, 2), JSON.stringify(v, null, 2));
 });
 test('performance: 20MB-ish jsonl strict path', () => {
     const line = JSON.stringify({ id: 1, text: 'x'.repeat(200), nested: { a: [1, 2, 3] } });

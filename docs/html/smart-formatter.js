@@ -911,35 +911,6 @@
         });
     }
 
-    var tableDialog = null;
-    var tableHome = null;
-
-    function openTableDialog(wrap) {
-        if (!tableDialog) {
-            tableDialog = el('dialog', 'table-dialog');
-            var bar = el('div', 'table-dialog-bar');
-            var close = el('button', 'btn outline', 'Close');
-            close.addEventListener('click', function () { tableDialog.close(); });
-            bar.appendChild(el('span', 'tip', 'Esc to close'));
-            bar.appendChild(close);
-            tableDialog._body = el('div', 'markdown embedded table-dialog-body');
-            tableDialog.appendChild(bar);
-            tableDialog.appendChild(tableDialog._body);
-            tableDialog.addEventListener('close', function () {
-                var moved = tableDialog._body.firstChild;
-                if (moved && tableHome && tableHome.isConnected) tableHome.replaceWith(moved);
-                tableDialog._body.textContent = '';
-                tableHome = null;
-            });
-            document.body.appendChild(tableDialog);
-        }
-        tableHome = el('div', 'table-placeholder');
-        tableHome.style.height = wrap.offsetHeight + 'px';
-        wrap.replaceWith(tableHome);
-        tableDialog._body.appendChild(wrap);
-        tableDialog.showModal();
-    }
-
     function decorateMarkdown(root, anchors) {
         var used = {};
         var headings = [];
@@ -959,18 +930,11 @@
         });
 
         root.querySelectorAll('table').forEach(function (table) {
-            var box = el('div', 'table-box');
             var wrap = el('div', 'table-wrap');
-            table.replaceWith(box);
+            table.replaceWith(wrap);
             wrap.appendChild(table);
-            box.appendChild(wrap);
             var firstRow = table.rows[0];
             if (firstRow) table.style.setProperty('--cols', String(firstRow.cells.length));
-            if (!window.HTMLDialogElement) return;
-            var full = el('button', 'table-full', 'Full screen');
-            full.title = 'Open this table full screen';
-            full._run = function () { openTableDialog(wrap); };
-            box.appendChild(full);
         });
 
         root.querySelectorAll('pre').forEach(function (pre) {
@@ -979,8 +943,10 @@
             wrap.appendChild(pre);
             var code = pre.querySelector('code');
             var language = code && /language-([\w+#.-]+)/.exec(code.className);
-            if (language) wrap.appendChild(el('span', 'code-lang', language[1]));
-            var copy = el('button', 'code-copy', 'Copy');
+            // Labels are drawn with CSS so that selecting and copying the page never picks them up.
+            if (language) wrap.appendChild(el('span', 'code-lang')).dataset.lang = language[1];
+            var copy = el('button', 'code-copy');
+            copy.setAttribute('aria-label', 'Copy code');
             copy._run = function () { copyText(pre.textContent, 'Code copied'); };
             wrap.appendChild(copy);
         });

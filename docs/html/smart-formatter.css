@@ -721,54 +721,14 @@ kbd {
 .code-copy:hover { color: var(--accent); border-color: var(--accent); }
 .code-lang { position: absolute; top: 9px; right: 12px; color: var(--faint); font-size: 11px; font-family: var(--sans); pointer-events: none; }
 .code-wrap:hover .code-lang { display: none; }
+.code-lang::after { content: attr(data-lang); }
+.code-copy::after { content: 'Copy'; }
 
-.markdown .table-box { position: relative; margin: 0 0 1em; }
-.markdown .table-wrap { overflow-x: auto; }
+.markdown .table-wrap { margin: 0 0 1em; overflow-x: auto; }
 .markdown table { min-width: min(calc(var(--cols, 1) * 6.5em), 70em); border-collapse: collapse; font-size: 0.94em; font-variant-numeric: tabular-nums; }
 .markdown th, .markdown td { padding: 6px 12px; border: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
 .markdown th { background: var(--surface-3); font-weight: 700; word-break: keep-all; overflow-wrap: normal; }
 
-.table-full {
-    position: absolute;
-    top: -12px;
-    right: 6px;
-    height: 22px;
-    padding: 0 8px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--surface);
-    color: var(--muted);
-    font-family: var(--sans);
-    font-size: 11px;
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.12s;
-}
-
-.table-box:hover .table-full, .table-full:focus-visible { opacity: 1; }
-.table-full:hover { color: var(--accent); border-color: var(--accent); }
-
-.table-dialog {
-    width: 100vw;
-    height: 100vh;
-    max-width: none;
-    max-height: none;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    background: var(--surface);
-    color: var(--text);
-}
-
-.table-dialog[open] { display: flex; flex-direction: column; }
-.table-dialog-bar { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; border-bottom: 1px solid var(--border); }
-.table-dialog-bar .tip { color: var(--muted); font-size: 12px; }
-.table-dialog-body { flex: 1; min-height: 0; }
-.table-dialog-body .table-wrap { height: 100%; padding: 0 16px 16px; overflow: auto; }
-.table-dialog-body table { border-collapse: separate; border-spacing: 0; }
-.table-dialog-body th, .table-dialog-body td { min-width: 7em; border-width: 0 1px 1px 0; overflow-wrap: break-word; }
-.table-dialog-body th:first-child, .table-dialog-body td:first-child { border-left-width: 1px; }
-.table-dialog-body th { position: sticky; top: 0; z-index: 1; border-top-width: 1px; }
 .markdown tr:nth-child(2n) td { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
 
 .markdown .math-display { display: block; margin: 1em 0; overflow-x: auto; overflow-y: hidden; text-align: center; }

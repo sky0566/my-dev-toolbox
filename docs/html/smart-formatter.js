@@ -21,6 +21,9 @@
     var CHAT_CHUNK = 40;
     var CHAT_SCAN = 50;
     var MATCH_LIMIT = 2000;
+    var CSV_VALUE_LIMIT = 500;
+    var CSV_CLAMP_CHARS = 300;
+    var CSV_CLAMP_LINES = 6;
     var CODE_LANGUAGES = ['bash', 'cpp', 'css', 'diff', 'go', 'java', 'javascript', 'json', 'python', 'rust', 'sql', 'typescript', 'xml', 'yaml'];
     var VIEW_MODES = [['text', 'Text'], ['markdown', 'Markdown'], ['code', 'Code']];
     var TEXT_PART_TYPES = { text: true, input_text: true, output_text: true };
@@ -138,6 +141,11 @@
         if (!text.trim()) return { format: 'empty' };
         if (override === 'markdown' || override === 'text') return { format: override };
         if (override === 'auto' && fileName && /\.(?:md|markdown|mdx)$/i.test(fileName)) return { format: 'markdown' };
+        var tabFile = !!fileName && /\.(?:tsv|tab)$/i.test(fileName);
+        if (override === 'csv' || (override === 'auto' && fileName && /\.(?:csv|tsv|tab)$/i.test(fileName))) {
+            var forced = CsvTable.analyse(text, { force: true, delimiter: override === 'auto' && tabFile ? '\t' : null });
+            if (forced) return csvResult(forced);
+        }
 
         var parsed = LenientJSON.parse(text);
         if (parsed.records) {
@@ -150,7 +158,13 @@
                 error: parsed.error || { message: 'The text does not start with { or [', pos: 0, line: 1, column: 1 }
             };
         }
+        var table = override === 'auto' && CsvTable.analyse(text);
+        if (table) return csvResult(table);
         return { format: looksLikeMarkdown(text) ? 'markdown' : 'text' };
+    }
+
+    function csvResult(table) {
+        return { format: 'csv', rows: table.rows, columns: table.columns, delimiter: table.delimiter, header: table.header };
     }
 
     function isRecordList(result) {
@@ -570,6 +584,7 @@
 
     function resultText() {
         var result = state.result;
+        if (result.format === 'csv' && state.view && state.view.text) return state.view.text();
         if (result.format !== 'json') return state.text;
         if (isRecordList(result)) return result.records.map(recordLine).join('\n') + '\n';
         return LenientJSON.stringify(result.records[0].value, indentArgument());
@@ -806,6 +821,399 @@
         ui.output.appendChild(box);
     }
 
+    // ---------- CSV table ----------
+
+    var csvMenu = null;
+
+    function closeCsvMenu() {
+        if (!csvMenu) return;
+        csvMenu.remove();
+        csvMenu = null;
+    }
+
+    // Turns "foo", ">10", "<=3.5", "!=0" or "1..9" typed in a column menu into a test for one value.
+    function valueMatcher(query, numeric) {
+        var compare = numeric && /^(>=|<=|!=|>|<|=)\s*(-?\d+(?:\.\d+)?)$/.exec(query);
+        var range = numeric && /^(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)$/.exec(query);
+        if (compare) {
+            var bound = Number(compare[2]);
+            var test = {
+                '>': function (n) { return n > bound; }, '>=': function (n) { return n >= bound; },
+                '<': function (n) { return n < bound; }, '<=': function (n) { return n <= bound; },
+                '=': function (n) { return n === bound; }, '!=': function (n) { return n !== bound; }
+            }[compare[1]];
+            return function (value) { return CsvTable.isNumeric(value) && test(Number(value)); };
+        }
+        if (range) {
+            var low = Number(range[1]);
+            var high = Number(range[2]);
+            return function (value) { return CsvTable.isNumeric(value) && Number(value) >= low && Number(value) <= high; };
+        }
+        var needle = query.toLowerCase();
+        return function (value) { return value.toLowerCase().indexOf(needle) >= 0; };
+    }
+
+    function renderCsv(result) {
+        var all = result.rows;
+        var width = result.columns;
+        var collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+        var filters = {};
+        var sort = null;
+        var shown = [];
+        var numeric = [];
+        var searchCache = [];
+        var filterTimer = 0;
+
+        var view = el('div', 'csv-view');
+        var bar = el('div', 'rec-bar');
+        var search = el('input', 'rec-filter');
+        var count = el('span', 'rec-count');
+        var headerLabel = el('label', 'csv-option');
+        var headerBox = el('input');
+        var clear = el('button', 'btn outline csv-clear', 'Clear filters');
+        var wrap = el('div', 'csv-wrap');
+        var table = el('table', 'csv-table');
+        var thead = el('thead');
+        var tbody = el('tbody');
+        search.type = 'search';
+        search.placeholder = 'Search all columns\u2026';
+        search.spellcheck = false;
+        headerBox.type = 'checkbox';
+        headerBox.checked = result.header;
+        headerLabel.appendChild(headerBox);
+        headerLabel.appendChild(document.createTextNode('First row is header'));
+        bar.appendChild(search);
+        bar.appendChild(count);
+        bar.appendChild(clear);
+        bar.appendChild(el('span', 'spacer'));
+        bar.appendChild(headerLabel);
+        table.appendChild(thead);
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        view.appendChild(bar);
+        view.appendChild(wrap);
+        ui.output.classList.add('grid');
+        ui.output.appendChild(view);
+
+        function first() { return result.header ? 1 : 0; }
+        function cell(row, column) { var value = all[row][column]; return value === undefined ? '' : value; }
+        function columnName(column) { return result.header && cell(0, column).trim() ? cell(0, column) : 'Column ' + (column + 1); }
+
+        function isNumericColumn(column) {
+            if (numeric[column] === undefined) {
+                var any = false;
+                var ok = true;
+                for (var i = first(); i < all.length && ok; i++) {
+                    var value = cell(i, column);
+                    if (value === '') continue;
+                    any = true;
+                    ok = CsvTable.isNumeric(value);
+                }
+                numeric[column] = any && ok;
+            }
+            return numeric[column];
+        }
+
+        function passes(row, skip, query) {
+            for (var column in filters) {
+                if (Number(column) !== skip && !filters[column].has(cell(row, Number(column)))) return false;
+            }
+            if (!query) return true;
+            if (searchCache[row] === undefined) searchCache[row] = all[row].join('\n').toLowerCase();
+            return searchCache[row].indexOf(query) >= 0;
+        }
+
+        function query() { return search.value.trim().toLowerCase(); }
+
+        function compareValues(column) {
+            var numbers = isNumericColumn(column);
+            return function (a, b) {
+                if (a === b) return 0;
+                if (a === '') return 1;
+                if (b === '') return -1;
+                return numbers ? Number(a) - Number(b) : collator.compare(a, b);
+            };
+        }
+
+        function compute() {
+            var text = query();
+            shown = [];
+            for (var i = first(); i < all.length; i++) if (passes(i, -1, text)) shown.push(i);
+            if (!sort) return;
+            var compare = compareValues(sort.column);
+            var direction = sort.descending ? -1 : 1;
+            var column = sort.column;
+            shown.sort(function (a, b) {
+                var x = cell(a, column);
+                var y = cell(b, column);
+                // Blank cells stay at the bottom in both directions, as in a spreadsheet.
+                if (x === '' || y === '') return compare(x, y) || a - b;
+                return direction * compare(x, y) || a - b;
+            });
+        }
+
+        function buildRow(row) {
+            var tr = el('tr');
+            tr.appendChild(el('td', 'csv-no', String(row + 1)));
+            for (var column = 0; column < width; column++) {
+                var value = cell(row, column);
+                var td = el('td', numeric[column] ? 'num' : '');
+                if (value.length > CSV_CLAMP_CHARS || countLines(value) > CSV_CLAMP_LINES) {
+                    td.className = 'long';
+                    td.appendChild(el('div', 'csv-cell', value));
+                    td.title = 'Click to expand or collapse';
+                } else {
+                    td.textContent = value;
+                }
+                tr.appendChild(td);
+            }
+            return tr;
+        }
+
+        function append(from) {
+            var to = Math.min(from + RECORD_CHUNK, shown.length);
+            var fragment = document.createDocumentFragment();
+            for (var i = from; i < to; i++) fragment.appendChild(buildRow(shown[i]));
+            tbody.appendChild(fragment);
+            var old = wrap.querySelector('.more');
+            if (old) old.remove();
+            if (to < shown.length) {
+                var left = shown.length - to;
+                var more = el('button', 'more', 'Show ' + formatCount(Math.min(RECORD_CHUNK, left)) + ' more (' + formatCount(left) + ' left)');
+                more._run = function () { append(to); };
+                wrap.appendChild(more);
+            }
+        }
+
+        function buildHead() {
+            var tr = el('tr');
+            tr.appendChild(el('th', 'csv-no'));
+            for (var column = 0; column < width; column++) {
+                var th = el('th', isNumericColumn(column) ? 'num' : '');
+                var inner = el('div', 'csv-th');
+                var button = el('button', 'csv-fbtn');
+                inner.appendChild(el('span', 'csv-name', columnName(column)));
+                button.setAttribute('aria-label', 'Sort and filter ' + columnName(column));
+                button.title = 'Sort and filter';
+                button._run = openMenu.bind(null, column, button);
+                inner.appendChild(button);
+                th.appendChild(inner);
+                tr.appendChild(th);
+            }
+            thead.textContent = '';
+            thead.appendChild(tr);
+        }
+
+        function refresh() {
+            compute();
+            var total = all.length - first();
+            var active = Object.keys(filters).length;
+            var label = shown.length === total ? plural(total, 'row') : formatCount(shown.length) + ' of ' + plural(total, 'row');
+            count.textContent = label + ' \u00b7 ' + plural(width, 'column');
+            clear.hidden = !active && !sort;
+            thead.querySelectorAll('.csv-fbtn').forEach(function (button, column) {
+                button.classList.toggle('on', has.call(filters, column));
+                button.dataset.sort = sort && sort.column === column ? (sort.descending ? 'desc' : 'asc') : '';
+            });
+            tbody.textContent = '';
+            var none = wrap.querySelector('.rec-none');
+            if (none) none.remove();
+            var more = wrap.querySelector('.more');
+            if (more) more.remove();
+            if (shown.length) append(0);
+            else wrap.appendChild(el('div', 'rec-none', 'No row matches the current filters.'));
+            queueMatches();
+        }
+
+        function openMenu(column, button) {
+            var reopen = !csvMenu || csvMenu._column !== column;
+            closeCsvMenu();
+            if (!reopen) return;
+
+            var numbers = isNumericColumn(column);
+            var text = query();
+            var counts = new Map();
+            for (var i = first(); i < all.length; i++) {
+                if (!passes(i, column, text)) continue;
+                var value = cell(i, column);
+                counts.set(value, (counts.get(value) || 0) + 1);
+            }
+            var values = Array.from(counts.keys()).sort(compareValues(column));
+            var listed = values;
+
+            var menu = el('div', 'csv-menu');
+            var sortRow = el('div', 'csv-menu-sort');
+            var find = el('input', 'rec-filter');
+            var allLabel = el('label', 'csv-value all');
+            var allBox = el('input');
+            var list = el('div', 'csv-values');
+            var foot = el('div', 'csv-menu-foot');
+            var note = el('span', 'csv-menu-note');
+            var only = el('button', 'btn outline', 'Only these');
+            var reset = el('button', 'btn outline', 'Clear');
+            menu._column = column;
+
+            [[false, numbers ? 'Smallest first' : 'Sort A \u2192 Z'], [true, numbers ? 'Largest first' : 'Sort Z \u2192 A']].forEach(function (entry) {
+                var option = el('button', 'btn outline', entry[1]);
+                if (sort && sort.column === column && sort.descending === entry[0]) option.classList.add('on');
+                option._run = function () {
+                    sort = option.classList.contains('on') ? null : { column: column, descending: entry[0] };
+                    closeCsvMenu();
+                    refresh();
+                };
+                sortRow.appendChild(option);
+            });
+
+            find.type = 'search';
+            find.spellcheck = false;
+            find.placeholder = numbers ? 'Search, or >10, <=5, 1..9' : 'Search values\u2026';
+            allBox.type = 'checkbox';
+            allLabel.appendChild(allBox);
+            allLabel.appendChild(el('span', 'csv-value-text', 'Select all'));
+
+            function allowed(value) { return !has.call(filters, column) || filters[column].has(value); }
+
+            function store(set) {
+                var everything = values.every(function (value) { return set.has(value); });
+                if (everything) delete filters[column];
+                else filters[column] = set;
+                refresh();
+                syncAll();
+            }
+
+            function current() { return has.call(filters, column) ? new Set(filters[column]) : new Set(values); }
+
+            function syncAll() {
+                var checked = listed.filter(allowed).length;
+                allBox.checked = listed.length > 0 && checked === listed.length;
+                allBox.indeterminate = checked > 0 && checked < listed.length;
+                reset.disabled = !has.call(filters, column);
+            }
+
+            function fill() {
+                var typed = find.value.trim();
+                listed = typed ? values.filter(valueMatcher(typed, numbers)) : values;
+                var fragment = document.createDocumentFragment();
+                listed.slice(0, CSV_VALUE_LIMIT).forEach(function (value) {
+                    var label = el('label', 'csv-value');
+                    var box = el('input');
+                    box.type = 'checkbox';
+                    box.checked = allowed(value);
+                    box._value = value;
+                    label.appendChild(box);
+                    label.appendChild(el('span', value === '' ? 'csv-value-text blank' : 'csv-value-text', value === '' ? '(Blanks)' : value));
+                    label.appendChild(el('span', 'csv-value-count', formatCount(counts.get(value))));
+                    fragment.appendChild(label);
+                });
+                list.textContent = '';
+                list.appendChild(fragment);
+                if (!listed.length) list.appendChild(el('div', 'csv-menu-none', 'No value matches.'));
+                note.textContent = listed.length > CSV_VALUE_LIMIT
+                    ? 'First ' + formatCount(CSV_VALUE_LIMIT) + ' of ' + formatCount(listed.length) + ' values'
+                    : plural(listed.length, 'value');
+                only.hidden = !typed || !listed.length;
+                syncAll();
+            }
+
+            list.addEventListener('change', function (event) {
+                var set = current();
+                if (event.target.checked) set.add(event.target._value);
+                else set.delete(event.target._value);
+                store(set);
+            });
+            allBox.addEventListener('change', function () {
+                var set = current();
+                listed.forEach(function (value) {
+                    if (allBox.checked) set.add(value);
+                    else set.delete(value);
+                });
+                store(set);
+                fill();
+            });
+            only._run = function () {
+                store(new Set(listed));
+                fill();
+            };
+            reset._run = function () {
+                delete filters[column];
+                refresh();
+                fill();
+            };
+            find.addEventListener('input', fill);
+            find.addEventListener('keydown', function (event) {
+                if (event.key !== 'Enter' || only.hidden) return;
+                only._run();
+                closeCsvMenu();
+            });
+
+            foot.appendChild(note);
+            foot.appendChild(only);
+            foot.appendChild(reset);
+            menu.appendChild(sortRow);
+            menu.appendChild(find);
+            menu.appendChild(allLabel);
+            menu.appendChild(list);
+            menu.appendChild(foot);
+            view.appendChild(menu);
+            csvMenu = menu;
+            fill();
+
+            var bounds = view.getBoundingClientRect();
+            var anchor = button.getBoundingClientRect();
+            var top = anchor.bottom - bounds.top + 4;
+            menu.style.top = top + 'px';
+            menu.style.left = Math.max(4, Math.min(anchor.left - bounds.left, bounds.width - menu.offsetWidth - 4)) + 'px';
+            menu.style.maxHeight = Math.max(180, bounds.height - top - 8) + 'px';
+            find.focus();
+        }
+
+        search.addEventListener('input', function () {
+            clearTimeout(filterTimer);
+            filterTimer = setTimeout(function () {
+                closeCsvMenu();
+                refresh();
+            }, 200);
+        });
+        headerBox.addEventListener('change', function () {
+            result.header = headerBox.checked;
+            filters = {};
+            sort = null;
+            numeric = [];
+            closeCsvMenu();
+            buildHead();
+            refresh();
+            updateChrome();
+        });
+        clear._run = function () {
+            filters = {};
+            sort = null;
+            closeCsvMenu();
+            refresh();
+        };
+        tbody.addEventListener('click', function (event) {
+            var td = event.target.closest('td.long');
+            if (td && String(getSelection()) === '') td.classList.toggle('open');
+        });
+        var lastLeft = 0;
+        wrap.addEventListener('scroll', function () {
+            if (wrap.scrollLeft !== lastLeft) closeCsvMenu();
+            lastLeft = wrap.scrollLeft;
+        });
+
+        buildHead();
+        refresh();
+
+        state.view = {
+            list: tbody,
+            query: query,
+            text: function () {
+                var rows = shown.map(function (row) { return all[row]; });
+                if (result.header) rows.unshift(all[0]);
+                return CsvTable.stringify(rows, result.delimiter);
+            }
+        };
+    }
+
     // ---------- Markdown ----------
 
     var markdown = null;
@@ -1035,7 +1443,7 @@
         empty.innerHTML =
             '<svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>' +
             '<h2>Drop a file, or paste with <kbd>Ctrl</kbd> + <kbd>V</kbd></h2>' +
-            '<p>JSON, JSON Lines and Markdown are detected automatically. Slightly broken JSON \u2014 stray escapes, single quotes, trailing commas, truncated output \u2014 is repaired where possible.</p>';
+            '<p>JSON, JSON Lines, CSV and Markdown are detected automatically. Slightly broken JSON \u2014 stray escapes, single quotes, trailing commas, truncated output \u2014 is repaired where possible.</p>';
         var actions = el('div', 'actions');
         var open = el('button', 'btn outline', 'Open file');
         var paste = el('button', 'btn outline', 'Paste');
@@ -1051,6 +1459,9 @@
         if (result.format === 'json') {
             if (!isRecordList(result)) return 'JSON';
             return 'JSON Lines \u00b7 ' + formatCount(result.records.length);
+        }
+        if (result.format === 'csv') {
+            return (result.delimiter === '\t' ? 'TSV' : 'CSV') + ' \u00b7 ' + plural(result.rows.length - (result.header ? 1 : 0), 'row');
         }
         return { markdown: 'Markdown', text: 'Plain text', 'json-error': 'Invalid JSON', empty: 'Empty' }[result.format];
     }
@@ -1078,7 +1489,10 @@
         ui.output.textContent = '';
         ui.output.scrollTop = 0;
         state.view = null;
+        csvMenu = null;
+        ui.output.classList.remove('grid');
         if (result.format === 'json') renderJson(result);
+        else if (result.format === 'csv') renderCsv(result);
         else if (result.format === 'json-error') renderJsonError(result.error);
         else if (result.format === 'markdown') renderMarkdown(state.text);
         else if (result.format === 'text') ui.output.appendChild(el('pre', 'code', state.text));
@@ -1113,7 +1527,7 @@
             setMode('readonly');
         } else {
             ui.input.value = text;
-            ui.input.placeholder = 'Paste JSON, JSON Lines or Markdown here\u2026';
+            ui.input.placeholder = 'Paste JSON, JSON Lines, CSV or Markdown here\u2026';
         }
         format();
     }
@@ -1143,7 +1557,7 @@
     function download() {
         if (state.result.format === 'empty') return;
         var result = state.result;
-        var extension = result.format === 'markdown' ? 'md' : result.format === 'json' ? (isRecordList(result) ? 'jsonl' : 'json') : 'txt';
+        var extension = result.format === 'csv' ? (result.delimiter === '\t' ? 'tsv' : 'csv') : result.format === 'markdown' ? 'md' : result.format === 'json' ? (isRecordList(result) ? 'jsonl' : 'json') : 'txt';
         var base = state.fileName ? state.fileName.replace(/\.[^.]*$/, '') : 'formatted';
         var url = URL.createObjectURL(new Blob([resultText()], { type: 'text/plain;charset=utf-8' }));
         var link = el('a');
@@ -1344,11 +1758,17 @@
         var modalOpen = ui.pasteModal.classList.contains('show');
         if (event.key === 'Escape' && modalOpen) {
             closePasteModal();
+        } else if (event.key === 'Escape' && csvMenu) {
+            closeCsvMenu();
         } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
             if (modalOpen) confirmPaste();
             else format();
         }
+    });
+
+    document.addEventListener('mousedown', function (event) {
+        if (csvMenu && !csvMenu.contains(event.target) && !event.target.closest('.csv-fbtn')) closeCsvMenu();
     });
 
     document.addEventListener('paste', function (event) {

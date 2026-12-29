@@ -1,6 +1,6 @@
 :root {
     color-scheme: light;
-    --bg: #f6f8fa;
+    --bg: #eceff3;
     --surface: #ffffff;
     --surface-2: #f6f8fa;
     --surface-3: #e3e8ee;
@@ -80,6 +80,7 @@ body {
 [hidden] { display: none !important; }
 
 button, select, input, textarea { font: inherit; color: inherit; }
+input[type='checkbox'] { accent-color: var(--accent); }
 
 ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 
@@ -108,7 +109,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
     white-space: nowrap;
 }
 
-.brand svg { color: var(--accent); }
+.brand svg { width: 26px; height: 26px; padding: 4px; border-radius: 7px; background: var(--accent); color: var(--accent-text); }
 
 .doc-info {
     color: var(--muted);
@@ -213,13 +214,25 @@ button, select, input, textarea { font: inherit; color: inherit; }
     flex: 1 1 auto;
     min-height: 0;
     display: grid;
-    grid-template-columns: var(--split, 38%) 7px minmax(0, 1fr);
+    grid-template-columns: var(--split, 38%) 10px minmax(0, 1fr);
+    padding: 10px;
 }
 
 .workspace.readonly { grid-template-columns: minmax(0, 1fr); }
 .workspace.readonly .input-pane, .workspace.readonly .splitter { display: none; }
 
-.pane { min-width: 0; min-height: 0; background: var(--surface); }
+.pane {
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    border: 1px solid var(--border-soft);
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: 0 1px 2px rgba(31, 35, 40, 0.06);
+    transition: border-color 0.12s;
+}
+
+.input-pane:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
 
 .input-pane { display: flex; }
 
@@ -239,29 +252,22 @@ button, select, input, textarea { font: inherit; color: inherit; }
 
 #input::placeholder { color: var(--faint); }
 
-.splitter {
-    position: relative;
-    cursor: col-resize;
-    background: var(--bg);
-    border-left: 1px solid var(--border);
-    border-right: 1px solid var(--border);
-    touch-action: none;
-}
+.splitter { position: relative; cursor: col-resize; touch-action: none; }
 
 .splitter::after {
     content: '';
     position: absolute;
     top: 50%;
-    left: 1px;
-    width: 3px;
-    height: 28px;
-    margin-top: -14px;
+    left: 3px;
+    width: 4px;
+    height: 36px;
     border-radius: 2px;
     background: var(--border);
+    transform: translateY(-50%);
+    transition: background 0.12s, height 0.12s;
 }
 
-.splitter:hover, .splitter.dragging { background: var(--accent-soft); }
-.splitter:hover::after, .splitter.dragging::after { background: var(--accent); }
+.splitter:hover::after, .splitter.dragging::after { height: 64px; background: var(--accent); }
 
 .output-pane { display: flex; position: relative; }
 
@@ -596,10 +602,10 @@ kbd {
 .rec-filter {
     width: min(360px, 50%);
     height: 28px;
-    padding: 0 10px;
+    padding: 0 10px 0 30px;
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--surface);
+    border-radius: 7px;
+    background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat 9px center;
     font-size: 13px;
     outline: 0;
 }
@@ -646,7 +652,7 @@ kbd {
 .csv-table { border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 1.45; }
 .csv-table th, .csv-table td {
     max-width: 34em;
-    padding: 4px 10px;
+    padding: 6px 12px;
     border: solid var(--border-soft);
     border-width: 0 1px 1px 0;
     vertical-align: top;
@@ -654,8 +660,10 @@ kbd {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
-.csv-table th { position: sticky; top: 0; z-index: 2; padding-right: 30px; border-bottom-color: var(--border); background: var(--surface-3); font-weight: 700; }
-.csv-table tbody tr:hover td { background: var(--surface-2); }
+.csv-table th { position: sticky; top: 0; z-index: 2; padding-right: 34px; border-bottom-color: var(--border); background: var(--surface-3); font-weight: 600; }
+.csv-table tbody tr:nth-child(even) td:not(.csv-no) { background: color-mix(in srgb, var(--surface-2) 75%, transparent); }
+.csv-table tbody tr:hover td:not(.csv-no) { background: var(--accent-soft); }
+.csv-table tbody tr:hover .csv-no { color: var(--accent); font-weight: 600; }
 .csv-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .csv-table .csv-no {
     position: sticky;
@@ -678,24 +686,26 @@ kbd {
 .csv-th { display: contents; }
 .csv-fbtn {
     position: absolute;
-    top: 4px;
-    right: 5px;
-    width: 20px;
-    height: 20px;
+    top: 5px;
+    right: 6px;
+    width: 22px;
+    height: 22px;
     padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--surface);
-    color: var(--muted);
-    font-size: 10px;
-    line-height: 18px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--faint);
+    font-size: 11px;
+    line-height: 20px;
     cursor: pointer;
+    transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
+.csv-table th:hover .csv-fbtn { border-color: var(--border); background: var(--surface); color: var(--text); }
 .csv-fbtn::after { content: '\25BE'; }
 .csv-fbtn[data-sort='asc']::after { content: '\2191'; }
 .csv-fbtn[data-sort='desc']::after { content: '\2193'; }
-.csv-fbtn:hover { border-color: var(--accent); color: var(--accent); }
-.csv-fbtn.on, .csv-fbtn[data-sort='asc'], .csv-fbtn[data-sort='desc'] { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
+.csv-table th .csv-fbtn:hover { border-color: var(--accent); color: var(--accent); }
+.csv-table th .csv-fbtn.on, .csv-table th .csv-fbtn[data-sort='asc'], .csv-table th .csv-fbtn[data-sort='desc'] { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
 .csv-fbtn.on:not([data-sort='asc']):not([data-sort='desc'])::after { content: '\25BC'; }
 .csv-wrap .more { margin: 8px 16px 20px; }
 
@@ -706,9 +716,9 @@ kbd {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 10px;
+    padding: 12px;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 10px;
     background: var(--surface);
     box-shadow: var(--shadow);
     font-size: 13px;
@@ -717,7 +727,7 @@ kbd {
 .csv-menu-sort .btn { flex: 1; justify-content: center; }
 .csv-menu .rec-filter { flex: none; width: 100%; }
 .csv-values { flex: 1 1 auto; min-height: 60px; max-height: 300px; overflow: auto; border: 1px solid var(--border-soft); border-radius: 6px; }
-.csv-value { display: flex; align-items: flex-start; gap: 8px; padding: 3px 8px; cursor: pointer; }
+.csv-value { display: flex; align-items: flex-start; gap: 8px; padding: 4px 9px; cursor: pointer; }
 .csv-value:hover { background: var(--surface-2); }
 .csv-value.all { flex: none; padding: 0 9px; font-weight: 600; }
 .csv-value input { flex: none; margin: 3px 0 0; }
@@ -966,9 +976,9 @@ kbd {
 }
 
 @media (max-width: 760px) {
-    .workspace:not(.readonly) { grid-template-columns: minmax(0, 1fr); grid-template-rows: 35% 0 minmax(0, 1fr); }
+    .workspace { padding: 6px; }
+    .workspace:not(.readonly) { grid-template-columns: minmax(0, 1fr); grid-template-rows: 35% minmax(0, 1fr); gap: 6px; }
     .workspace:not(.readonly) .splitter { display: none; }
-    .workspace:not(.readonly) .input-pane { border-bottom: 1px solid var(--border); }
     .outline { display: none; }
     .markdown { padding: 20px 18px 48px; }
     .doc-info { display: none; }
@@ -977,4 +987,6 @@ kbd {
 @media print {
     .topbar, .input-pane, .splitter, .outline, .to-top, .rec-bar { display: none !important; }
     body, .workspace, .output-pane, .output { display: block; height: auto; overflow: visible; }
+    .workspace { padding: 0; }
+    .pane { border: 0; border-radius: 0; box-shadow: none; }
 }

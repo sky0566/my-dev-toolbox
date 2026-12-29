@@ -47,6 +47,9 @@
         var stored = JSON.parse(localStorage.getItem(PREFS_KEY)) || {};
         for (var name in prefs) if (typeof stored[name] === typeof prefs[name]) prefs[name] = stored[name];
     } catch (e) {}
+    // The layout always starts side by side; switching to Read-only lasts for the visit only.
+    prefs.mode = 'compare';
+    var autoReadonly = false;
 
     function savePrefs() {
         try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch (e) {}
@@ -1524,8 +1527,12 @@
         if (state.detached) {
             ui.input.value = '';
             ui.input.placeholder = 'This input is large (' + (text.length / 1048576).toFixed(1) + ' MB of text), so it is not shown in the editor. Typing here replaces it.';
-            setMode('readonly');
+            if (prefs.mode !== 'readonly') {
+                setMode('readonly');
+                autoReadonly = true;
+            }
         } else {
+            if (autoReadonly) setMode('compare');
             ui.input.value = text;
             ui.input.placeholder = 'Paste JSON, JSON Lines, CSV or Markdown here\u2026';
         }
@@ -1535,6 +1542,7 @@
     // ---------- modes, theme, layout ----------
 
     function setMode(mode) {
+        autoReadonly = false;
         prefs.mode = mode === 'readonly' ? 'readonly' : 'compare';
         ui.workspace.classList.toggle('readonly', prefs.mode === 'readonly');
         ui.modeSwitch.querySelectorAll('button').forEach(function (button) {
@@ -1542,7 +1550,6 @@
             button.classList.toggle('active', active);
             button.setAttribute('aria-selected', String(active));
         });
-        savePrefs();
     }
 
     function applyIndent() {
@@ -1732,7 +1739,8 @@
     ui.splitter.addEventListener('pointermove', function (event) {
         if (!ui.splitter.classList.contains('dragging')) return;
         var bounds = ui.workspace.getBoundingClientRect();
-        prefs.split = Math.round(Math.min(85, Math.max(15, (event.clientX - bounds.left) / bounds.width * 100)) * 10) / 10;
+        var pad = parseFloat(getComputedStyle(ui.workspace).paddingLeft) || 0;
+        prefs.split = Math.round(Math.min(85, Math.max(15, (event.clientX - bounds.left - pad) / (bounds.width - 2 * pad) * 100)) * 10) / 10;
         applySplit();
     });
     function endDrag() {
